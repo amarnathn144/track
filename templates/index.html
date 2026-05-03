@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Price Tracker</title>
+  <link rel="stylesheet" href="/static/style.css"/>
+</head>
+<body>
+  <header>
+    <div class="header-inner">
+      <h1>Price Tracker</h1>
+      <span class="header-sub">Ask Claude to check prices anytime</span>
+    </div>
+  </header>
+
+  <main>
+    <!-- Add product form -->
+    <section class="add-section">
+      <h2>Track a Product</h2>
+      <form id="addForm">
+        <div class="form-row">
+          <input id="urlInput" type="url" placeholder="Paste product URL (Flipkart, Amazon, any store...)" required/>
+          <input id="nameInput" type="text" placeholder="Name (optional)"/>
+          <input id="targetInput" type="number" min="0" max="100" step="1" placeholder="Target drop % (e.g. 10)"/>
+          <button type="submit" class="btn btn-primary" id="addBtn">Add</button>
+        </div>
+        <div id="addError" class="error-msg" style="display:none"></div>
+      </form>
+    </section>
+
+    <!-- Alerts banner -->
+    <div id="alertBanner" style="display:none" class="alert-banner">
+      <strong>&#x1F514; Price Alert!</strong> <span id="alertText"></span>
+    </div>
+
+    <!-- Products table -->
+    <section class="table-section">
+      <div id="emptyState" class="empty-state" style="display:none">
+        <p>No products tracked yet. Paste a link above to get started.</p>
+      </div>
+      <div id="tableWrap" style="display:none">
+        <table id="productsTable">
+          <thead>
+            <tr>
+              <th>Product</th>
+              <th>Link</th>
+              <th>Current Price</th>
+              <th>Target Drop %</th>
+              <th>Base Price</th>
+              <th>Status</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="productsBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <!-- History modal -->
+  <div id="historyModal" class="modal" style="display:none">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h3 id="modalTitle">Price History</h3>
+        <button id="closeModal" class="btn-close">&times;</button>
+      </div>
+      <div id="historyBody" class="history-body"></div>
+    </div>
+  </div>
+
+  <script>
+    let _allProducts = [];
+
+    async function fetchJSON(url, opts = {}) {
+      const r = await fetch(url, { headers: { "Content-Type": "application/json" }, ...opts });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.error || "Request failed");
+      return data;
+    }
+
+    function escHtml(str) {
+      return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    function formatPrice(p) {
+      if (p.current_price == null) return "<span class='price-na'>—</span>";
+      return `${p.currency || "₹"}${parseFloat(p.current_price).toLocaleString("en-IN")}`;
+    }
+
+    function dropFromBase(p) {
+      if (p.base_price == null || p.current_price == null) return 0;
+      return ((parseFloat(p.current_price) - parseFloat(p.base_price)) / parseFloat(p.base_price)) * 100;
+    }
+
+    function statusBadge(p) {
+      if (p.current_price == null) return "<span class='badge badge-pending'>Not checked</span>";
+      if (!p.target_pct) return "<span class='badge badge-neutral'>Tracking</span>";
+      const drop = dropFromBase(p);
+      if (drop <= -(p.target_pct)) return "<span class='badge badge-hit'>&#x1F3AF; Target drop hit!</span>";
+      const remaining = p.target_pct + drop;
+      return `<span class='badge badge-above'>&#x1F4C9; ${drop.toFixed(1)}% (need ${remaining.toFixed(1)}% more)</span>`;
+    }
+
+    function renderRows(products) {
+      return products.map(p => `
+        <tr class="${p.alerted ? "row-alert" : ""}">
+          <td class="td-name">
+            <input class="cell-input" value="${escHtml(p.name || p.url)}" data-id="${p.id}" data-field="name" placeholder="Name"/>
+          </td>
+          <td class="td-link">
+            <input class="cell-input" value="${escHtml(p.url)}" data-id="${p.id}" data-field="url" placeholder="URL"/>
+          </td>
+          <td class="td-price ${p.target_pct && p.current_price != null ? (dropFromBase(p) <= -(p.target_pct) ? "price-good" : "price-high") : ""}">
+            ${formatPrice(p)}
+          </td>
+          <td class="td-price">
+            <input class="cell-input cell-input-num" type="number" min="0" max="100" step="1" value="${p.target_pct != null ? p.target_pct : ""}" data-id="${p.id}" data-field="target_pct" placeholder="e.g. 10"/>
+            <span class="cell-unit">%</span>
+          </td>
+          <td class="td-price">
+            ${p.base_price != null ? `${p.currency || "₹"}${parseFloat(p.base_price).toLocaleString("en-IN")}` : "<span class='price-na'>—</span>"}
+          </td>
+          <td>${statusBadge(p)}</td>
+          <td class="td-actions">
+            <button class="btn btn-secondary btn-sm" onclick="showHistory(${p.id}, '${escHtml(p.name || "Product")}')">History</button>
+            <button class="btn btn-danger btn-sm" onclick="deleteProduct(${p.id})">Remove</button>
+          </td>
+        </tr>`).join("");
+    }
+
+    async function loadProducts() {
+      const products = await fetchJSON("/api/products");
+      _allProducts = products;
+      const empty = document.getElementById("emptyState");
+      const wrap = document.getElementById("tableWrap");
+
+      if (!products.length) {
+        empty.style.display = "block";
+        wrap.style.display = "none";
+      } else {
+        empty.style.display = "none";
+        wrap.style.display = "block";
+        document.getElementById("productsBody").innerHTML = renderRows(products);
+      }
+
+      const alerted = products.filter(p => p.alerted);
+      const banner = document.getElementById("alertBanner");
+      if (alerted.length) {
+        document.getElementById("alertText").textContent =
+          alerted.map(p => `${p.name || p.url} is at ${p.currency}${parseFloat(p.current_price).toFixed(2)}`).join(" · ");
+        banner.style.display = "block";
+      } else {
+        banner.style.display = "none";
+      }
+    }
+
+    // ---------- Add ----------
+    document.getElementById("addForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById("addBtn");
+      const errEl = document.getElementById("addError");
+      errEl.style.display = "none";
+      btn.disabled = true;
+      btn.textContent = "Adding…";
+      try {
+        await fetchJSON("/api/products", {
+          method: "POST",
+          body: JSON.stringify({
+            url: document.getElementById("urlInput").value.trim(),
+            name: document.getElementById("nameInput").value.trim(),
+            target_pct: parseFloat(document.getElementById("targetInput").value) || null,
+          }),
+        });
+        document.getElementById("urlInput").value = "";
+        document.getElementById("nameInput").value = "";
+        document.getElementById("targetInput").value = "";
+        await loadProducts();
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.style.display = "block";
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Add";
+      }
+    });
+
+    // ---------- Delete ----------
+    async function deleteProduct(id) {
+      if (!confirm("Remove this product from tracking?")) return;
+      await fetchJSON(`/api/products/${id}`, { method: "DELETE" });
+      await loadProducts();
+    }
+
+    // ---------- Inline editing ----------
+    document.getElementById("productsBody").addEventListener("change", async e => {
+      const input = e.target.closest(".cell-input");
+      if (!input) return;
+      const id = input.dataset.id;
+      const field = input.dataset.field;
+      const val = input.value.trim();
+      const payload = { [field]: field === "target_price" ? (parseFloat(val) || null) : val };
+      await fetchJSON(`/api/products/${id}`, { method: "PATCH", body: JSON.stringify(payload) });
+      await loadProducts();
+    });
+
+    // ---------- History ----------
+    async function showHistory(id, name) {
+      document.getElementById("modalTitle").textContent = `Price History — ${name}`;
+      document.getElementById("historyBody").innerHTML = "<p>Loading…</p>";
+      document.getElementById("historyModal").style.display = "flex";
+      const rows = await fetchJSON(`/api/products/${id}/history`);
+      if (!rows.length) {
+        document.getElementById("historyBody").innerHTML = "<p>No history recorded yet.</p>";
+        return;
+      }
+      document.getElementById("historyBody").innerHTML = `<table>
+        <thead><tr><th>Date / Time</th><th>Price</th></tr></thead>
+        <tbody>${rows.map(r => `<tr><td>${r.checked_at}</td><td>${r.price != null ? "₹" + parseFloat(r.price).toLocaleString("en-IN") : "—"}</td></tr>`).join("")}</tbody>
+      </table>`;
+    }
+
+    document.getElementById("closeModal").addEventListener("click", () => document.getElementById("historyModal").style.display = "none");
+    document.getElementById("historyModal").addEventListener("click", e => {
+      if (e.target === document.getElementById("historyModal")) document.getElementById("historyModal").style.display = "none";
+    });
+
+    loadProducts();
+  </script>
+</body>
+</html>

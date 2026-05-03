@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "WebFetch(domain:www.flipkart.com)",
+      "WebFetch(domain:thewholetruthfoods.com)",
+      "Bash(python check_prices.py)",
+      "Bash(python -c ' *)"
+    ]
+  }
+}
