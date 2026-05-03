@@ -10,8 +10,10 @@ app.secret_key = config.SECRET_KEY
 def require_api_key(f):
     @wraps(f)
     def decorated(*args, **kwargs):
+        if not config.API_KEY:
+            return f(*args, **kwargs)
         key = request.headers.get("X-API-Key") or request.args.get("api_key")
-        if not config.API_KEY or key != config.API_KEY:
+        if key != config.API_KEY:
             return jsonify({"error": "Unauthorized"}), 401
         return f(*args, **kwargs)
     return decorated
